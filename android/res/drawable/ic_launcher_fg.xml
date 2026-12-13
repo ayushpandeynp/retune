@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive icon foreground: tuner dial with the needle in the green zone, inside the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="0.8" android:scaleY="0.8" android:pivotX="54" android:pivotY="54" android:translateY="3">
+        <path
+            android:strokeColor="#3A3A36"
+            android:strokeWidth="8"
+            android:strokeLineCap="round"
+            android:fillColor="#00000000"
+            android:pathData="M24.6,53 A34,34 0,0 1,83.4 53" />
+        <path
+            android:strokeColor="#3CCF7A"
+            android:strokeWidth="8"
+            android:fillColor="#00000000"
+            android:pathData="M46.9,36.7 A34,34 0,0 1,61.1 36.7" />
+        <path
+            android:strokeColor="#ECECEA"
+            android:strokeWidth="5"
+            android:strokeLineCap="round"
+            android:pathData="M54,70 L54,42" />
+        <path
+            android:fillColor="#ECECEA"
+            android:pathData="M54,64.5 a5.5,5.5 0,1 1,0 11 a5.5,5.5 0,1 1,0 -11z" />
+    </group>
+</vector>

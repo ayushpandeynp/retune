@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Web app: downloaded audio and cached analysis results
+web/cache/
+
+# Android build output and signing key (keep your own copy of the keystore; updates need the same key)
+android/build/
+android/debug.keystore
+*.apk
+
+# LaTeX intermediates
+*.aux
+*.log
+*.out
+*.toc
+
+# macOS
+.DS_Store

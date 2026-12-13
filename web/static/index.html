@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Retune</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app" class="tint-idle">
+  <main>
+    <section id="tune" class="page">
+      <div class="top">
+        <label class="pill a4-pill"><span class="lbl">A4</span><input id="a4" type="number" min="415" max="466" step="0.1" value="440" aria-label="A4 frequency in Hz"></label>
+        <label class="pill select-pill"><select id="tuning" aria-label="Tuning"></select><svg viewBox="0 0 24 24" class="chev"><path d="M6 9l6 6 6-6"/></svg></label>
+      </div>
+
+      <div class="dial-wrap">
+        <svg id="dial" viewBox="0 0 350 225">
+          <path d="M25 180 A150 150 0 0 1 325 180" class="dial-track"/>
+          <path d="M128.6 37.3 A150 150 0 0 1 221.4 37.3" class="dial-warn"/>
+          <path d="M160.9 30.7 A150 150 0 0 1 189.1 30.7" class="dial-good"/>
+          <g id="ticks" class="dial-ticks"></g>
+          <line id="pointer" x1="175" y1="80" x2="175" y2="40" class="pointer" visibility="hidden"/>
+          <g id="idle-mic" class="idle-mic" transform="translate(152 109) scale(1.9)"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></g>
+          <text id="note" x="175" y="165" class="dial-note">–</text>
+          <text id="cents" x="175" y="206" class="dial-cents"></text>
+        </svg>
+        <button id="mic-start" class="mic-start" aria-label="Start tuner">
+          <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+        </button>
+      </div>
+
+      <svg id="headstock" viewBox="0 0 350 330">
+        <path d="M122 318 L110 48 Q110 18 140 16 L210 16 Q240 18 240 48 L228 318 Z" class="hs-body"/>
+        <rect x="118" y="312" width="114" height="8" rx="2" class="hs-nut"/>
+        <g id="hs-strings"></g>
+        <g id="hs-pegs"></g>
+      </svg>
+    </section>
+
+    <section id="song" class="page" hidden>
+      <form id="song-form" class="url-row">
+        <input id="url" type="url" placeholder="YouTube link" required aria-label="YouTube link">
+      </form>
+
+      <button id="ring" class="ring" form="song-form" type="submit" aria-label="Analyze">
+        <svg viewBox="0 0 240 240">
+          <circle cx="120" cy="120" r="110" class="ring-track"/>
+          <circle id="ring-arc" cx="120" cy="120" r="110" class="ring-arc" transform="rotate(-90 120 120)"/>
+          <circle cx="120" cy="120" r="88" class="ring-face"/>
+          <g transform="translate(96 96) scale(2)" class="ring-icon"><path d="M8 5v14l11-7z"/></g>
+        </svg>
+      </button>
+
+      <div id="song-title" class="song-title"></div>
+      <div class="readout"><span id="song-a4">–</span><span class="unit">Hz</span></div>
+      <div class="sub">
+        <span id="song-cents"></span>
+        <span id="bars" class="bars" data-level="0"><i></i><i></i><i></i></span>
+      </div>
+      <svg id="hist" viewBox="0 0 100 24" preserveAspectRatio="none"></svg>
+      <button id="apply" class="apply" disabled>
+        <svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg><span>Apply</span>
+      </button>
+      <div id="error" class="error"></div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-tab="tune" class="active">
+      <svg viewBox="0 0 24 24"><path d="M9 3v8a3 3 0 0 0 6 0V3"/><path d="M12 14v7"/></svg><span>Tune</span>
+    </button>
+    <button data-tab="song">
+      <svg viewBox="0 0 24 24"><circle cx="8" cy="18" r="3"/><path d="M11 18V5l9-2v12"/><circle cx="17" cy="15" r="3"/></svg><span>Song</span>
+    </button>
+  </nav>
+</div>
+<script src="/static/tuner.js"></script>
+</body>
+</html>

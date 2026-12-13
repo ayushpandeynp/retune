@@ -1,0 +1,692 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{fontspec}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{caption}
+
+\definecolor{accent}{HTML}{2F6FDB}
+\definecolor{good}{HTML}{1F9D55}
+\definecolor{warn}{HTML}{D97706}
+\definecolor{bad}{HTML}{D64545}
+\hypersetup{colorlinks=true,linkcolor=accent,urlcolor=accent}
+\setlength{\parskip}{0.6em}
+\setlength{\parindent}{0pt}
+\captionsetup{font=small,labelfont=bf}
+
+\title{\textbf{How Retune Works}\\[0.3em]
+\large Calibrating a guitar tuner to the pitch of a recording}
+\author{Technical report}
+\date{13 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Retune is an Android app that listens to a song through the phone's microphone, works out how far
+the recording's tuning sits from the standard concert pitch of A4~=~440~Hz, and then gives the player a
+guitar tuner whose targets have been shifted by exactly that amount. This report explains the whole
+process from the beginning. It starts with the musical and physical ideas the app relies on, then walks
+through what happens during calibration and during tuning, and ends with the technical details of how
+each step is implemented, the parameter values used, and how accurate the result is.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=======================================================================
+\section{The problem}
+
+Most guitar tuners assume that the note A above middle C (called A4) vibrates at exactly 440 times per
+second, or 440~Hz. Every other note is then defined relative to that reference. When you tune your
+guitar to such a tuner, you are tuning it to the A440 standard.
+
+Recordings do not always follow that standard. Some bands deliberately tune to a different reference,
+such as 432~Hz or 444~Hz. Some orchestras use 442~Hz. Older recordings were often made on tape machines
+whose speed drifted slightly, so the finished record plays a little sharp or flat. Producers sometimes
+speed a track up or slow it down after recording, which shifts every pitch by the same amount. In all
+of these cases the song is still in ``standard tuning'' in the sense that the strings have the usual
+relationship to each other, but the whole guitar sits a little higher or lower than A440.
+
+If you tune to A440 and then play along with such a song, every note you play will be slightly out of
+tune with the record, even though your guitar is perfectly in tune with itself. The fix is to tune the
+whole guitar up or down by the same small amount as the recording. Retune measures that amount for
+you and then sets the tuner's reference accordingly.
+
+%=======================================================================
+\section{Background: pitch, notes and cents}
+
+\subsection{Frequency and pitch}
+
+Sound is a pressure wave in the air. When a guitar string vibrates, it pushes the air back and forth a
+fixed number of times per second. That rate is the \emph{frequency}, measured in hertz (Hz). Our ears
+hear frequency as \emph{pitch}: a higher frequency sounds like a higher note. The open low E string of
+a guitar in standard tuning vibrates at about 82.4~Hz, and the open high E string at about 329.6~Hz.
+
+A vibrating string does not produce a single frequency. It vibrates at its \emph{fundamental}
+frequency $f$ and also, more quietly, at whole-number multiples of it: $2f$, $3f$, $4f$ and so on.
+These extra components are called \emph{harmonics} or \emph{overtones}. They are what make a guitar
+sound different from a flute playing the same note, and they matter for how pitch can be detected.
+
+\subsection{Equal temperament and note numbers}
+
+Western music divides each octave (a doubling of frequency) into twelve equally spaced steps called
+semitones. ``Equally spaced'' here means equal \emph{ratios}, not equal differences in hertz: each
+semitone multiplies the frequency by $2^{1/12} \approx 1.0595$. This system is called twelve-tone equal
+temperament.
+
+It is convenient to number the notes. The MIDI standard gives A4 the number 69, the C below it the
+number 60, and so on, one number per semitone. With a reference pitch $A$ for A4, the frequency of note
+number $m$ is
+\begin{equation}
+  f(m) = A \cdot 2^{(m-69)/12}.
+  \label{eq:midi-to-freq}
+\end{equation}
+For standard guitar tuning the six open strings are notes 40, 45, 50, 55, 59 and 64 (E2, A2, D3, G3,
+B3 and E4). With $A = 440$~Hz this gives 82.41, 110.00, 146.83, 196.00, 246.94 and 329.63~Hz.
+
+The equation can be turned around to find the (fractional) note number of any frequency:
+\begin{equation}
+  m(f) = 69 + 12 \log_2\!\left(\frac{f}{A}\right).
+  \label{eq:freq-to-midi}
+\end{equation}
+A perfectly tuned note produces a whole number. A note that is slightly sharp produces something like
+45.12, and one that is slightly flat produces something like 44.93.
+
+\subsection{Cents}
+
+Hertz are awkward for describing small tuning differences, because one hertz is a big step at the low
+end of the guitar and a tiny step at the top. Musicians instead use \emph{cents}. One cent is one
+hundredth of a semitone, so an octave is 1200 cents. The difference in cents between a frequency $f$
+and a reference frequency $f_\text{ref}$ is
+\begin{equation}
+  c = 1200 \log_2\!\left(\frac{f}{f_\text{ref}}\right).
+  \label{eq:cents}
+\end{equation}
+Cents behave the same everywhere on the instrument: ten cents sharp is the same audible error whether
+you are playing the low E string or the high one. Trained listeners can hear errors of a few cents when
+two notes are played together; the app treats anything within 3 cents as ``in tune''.
+
+\subsection{What ``calibrating'' means}
+
+If a recording uses a reference of, say, 444~Hz instead of 440~Hz, every note in it is raised by the
+same number of cents:
+\[
+  1200 \log_2\!\left(\frac{444}{440}\right) \approx +15.7 \text{ cents}.
+\]
+Calibrating the tuner simply means finding that number and using the corresponding $A$ in
+equation~\eqref{eq:midi-to-freq} when the tuner computes its targets. The guitar stays in standard
+tuning; it is just shifted, as a whole, by the same amount as the song.
+
+%=======================================================================
+\section{Overview of the app}
+
+The app has two separate phases that both use the microphone.
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Calibration.} The user opens the \emph{Song} tab, plays the song out loud and taps the round listen button. For 30
+  seconds the app collects every clear musical pitch it can hear and measures how far, on average,
+  those pitches sit from the A440 grid of notes. The result is an offset in cents, the matching A4
+  frequency, and a confidence value. That A4 is then applied to the tuner.
+  \item \textbf{Tuning.} The user switches to the \emph{Tune} tab, which starts listening straight away, and plays one string at
+  a time. The app
+  measures the pitch of the string many times per second, decides which string it most likely is, and
+  shows how many cents sharp or flat it is compared with the calibrated target.
+\end{enumerate}
+
+The two phases use different signal-processing techniques, because they are answering different
+questions. Calibration has to cope with a full band playing chords, so it looks at the
+\emph{spectrum} of the sound and collects many pitches at once. Tuning deals with one string at a time
+and needs a fast, precise reading of a single pitch, so it uses a \emph{time-domain} method called YIN.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=3pt, align=center, minimum height=1.0cm, text width=2.6cm, font=\small},
+  arr/.style={-{Stealth[length=2.5mm]}, thick}]
+  \node[box, fill=accent!10] (mic) {Microphone\\48\,000 samples/s};
+  \node[box, right=0.6cm of mic] (win) {Sliding window\\8192 samples};
+  \node[box, fill=accent!10, above right=0.25cm and 0.6cm of win] (cal) {\textbf{Calibration}\\FFT peaks $\to$\\circular mean};
+  \node[box, fill=good!12, below right=0.25cm and 0.6cm of win] (tun) {\textbf{Tuning}\\YIN pitch $\to$\\nearest string};
+  \node[box, right=0.6cm of cal] (a4) {Song's A4\\e.g.\ 444.0 Hz};
+  \node[box, right=0.6cm of tun] (needle) {Dial\\$\pm$ cents};
+  \draw[arr] (mic) -- (win);
+  \draw[arr] (win.east) -- ++(0.3,0) |- (cal.west);
+  \draw[arr] (win.east) -- ++(0.3,0) |- (tun.west);
+  \draw[arr] (cal) -- (a4);
+  \draw[arr] (tun) -- (needle);
+  \draw[arr, dashed] (a4.south) -- node[right, font=\footnotesize, align=left] {sets the\\targets} (needle.north);
+\end{tikzpicture}
+\caption{The two phases share the same microphone input. Calibration produces a reference A4, which
+the tuning phase then uses to compute its string targets.}
+\label{fig:overview}
+\end{figure}
+
+%=======================================================================
+\section{Calibration, step by step}
+
+This section follows the sound from the moment it reaches the phone to the moment the app shows the
+calibrated A4.
+
+\subsection{Step 1: Capturing the sound}
+
+The microphone converts air pressure into an electrical signal, and the phone's audio hardware measures
+that signal 48\,000 times per second (or 44\,100 times on phones that do not support 48~kHz). Each
+measurement is called a \emph{sample}, and it is stored as a decimal number between $-1$ and $+1$.
+
+Phones normally process microphone audio heavily to make voice calls sound clear. They apply noise
+suppression, automatic gain control and echo cancellation. These are harmful for pitch measurement,
+because noise suppression in particular can distort sustained tones. The app therefore asks Android
+for the \texttt{UNPROCESSED} audio source, which delivers the raw microphone signal, on phones that
+support it. On other phones it falls back to the \texttt{VOICE\_RECOGNITION} source, which is the
+least-processed source available everywhere.
+
+\subsection{Step 2: Cutting the sound into overlapping windows}
+
+A song changes constantly, so it makes no sense to analyse 30 seconds of audio in one piece. Instead,
+the app keeps the most recent 8192 samples in memory, which at 48~kHz is about 171~milliseconds of
+sound. Every time 2048 new samples arrive (about every 43~milliseconds), the oldest 2048 are dropped,
+the new ones are added, and the window is analysed again. Successive windows therefore overlap by
+three quarters. Over a 30-second calibration the app analyses roughly 700 windows.
+
+A window of 171~ms is long enough to contain several full cycles of even the lowest guitar notes,
+which is necessary for measuring their frequency precisely, but short enough that a single chord
+usually fills the whole window.
+
+\subsection{Step 3: Skipping silence}
+
+Before doing any real work on a window, the app measures how loud it is using the root-mean-square
+(RMS) of the samples,
+\[
+  \text{RMS} = \sqrt{\frac{1}{N}\sum_{i=1}^{N} x_i^2}.
+\]
+If the RMS is below 0.001, the window is treated as silence or background noise and ignored. This
+prevents quiet gaps in the song from contributing random measurements.
+
+\subsection{Step 4: Finding the frequencies that are present}
+
+The core of calibration is to discover \emph{which frequencies} are present in each window. The tool
+for this is the \emph{Fourier transform}, which rewrites a stretch of audio as a sum of pure sine waves
+of different frequencies and tells you how strong each one is. The result is called a
+\emph{spectrum}. A guitar chord shows up in the spectrum as a set of sharp peaks: one at the
+fundamental of each note being played, and further peaks at their harmonics. The app computes the
+spectrum with the Fast Fourier Transform (FFT), an efficient algorithm for the discrete Fourier
+transform.
+
+Two preparation steps make the spectrum much cleaner.
+
+\paragraph{Windowing.} Cutting a short piece out of a continuous signal creates artificial sharp edges
+at the start and end. In the spectrum these edges appear as ``leakage'': energy smeared out from each
+true peak into neighbouring frequencies, which can hide quieter notes. To prevent this, the samples
+are multiplied by a \emph{Hann window}, a smooth bell-shaped curve that fades the signal in and out:
+\[
+  w_i = \tfrac12 - \tfrac12 \cos\!\left(\frac{2\pi i}{N-1}\right).
+\]
+With this window, the leakage around each peak drops to more than 31~dB below the peak itself.
+
+\paragraph{Zero padding.} The FFT reports the spectrum only at evenly spaced frequencies, called bins.
+For 8192 samples at 48~kHz the bins are $48000/8192 \approx 5.9$~Hz apart. That is far too coarse on
+its own: at the low E string, 5.9~Hz is more than 120 cents. The app therefore appends 24\,576 zeros to
+the 8192 windowed samples, making a block of 32\,768 values. This does not add new information, but it
+makes the FFT report the same underlying spectrum at four times as many points, about 1.46~Hz apart.
+That makes the next step, peak interpolation, much more accurate.
+
+\subsection{Step 5: Picking out the peaks}
+
+The app then looks for peaks in the spectrum between 80~Hz and 2000~Hz, the range where guitar,
+vocals, bass harmonics and most melodic instruments put their strongest energy. A spectral bin counts
+as a peak if it is higher than both of its neighbours and its strength is at least 5\% of the
+strongest bin in that window (that is, no more than 26~dB below it). The threshold sits above the
+leakage level of the Hann window, so leakage is not mistaken for real notes.
+
+A peak in the spectrum is a smooth hump, and its true top usually falls between two bins. To locate it
+precisely, the app takes the logarithm of the strengths of the peak bin and its two neighbours, call
+them $a$, $b$ and $c$, fits a parabola through the three points, and takes the parabola's top as the
+true peak position. The offset of the top from the centre bin, as a fraction of a bin, is
+\[
+  p = \frac{1}{2}\,\frac{a - c}{a - 2b + c},
+\]
+and the peak frequency is $f = (k + p)\,\dfrac{f_s}{N_\text{FFT}}$, where $k$ is the bin index, $f_s$
+the sample rate and $N_\text{FFT} = 32\,768$. Because the Hann window gives peaks an almost Gaussian
+shape, and a Gaussian is exactly a parabola after taking logarithms, this estimate is very accurate,
+typically to a small fraction of a cent once combined with the zero padding.
+
+\subsection{Step 6: Measuring each peak's distance from the A440 grid}
+
+Each peak frequency $f$ is converted to a fractional note number using
+equation~\eqref{eq:freq-to-midi} with $A = 440$~Hz. The app then subtracts the nearest whole number:
+\[
+  d = m(f) - \operatorname{round}\big(m(f)\big).
+\]
+The result $d$ is the peak's deviation from the nearest A440 note, measured in semitones, and always
+lies between $-0.5$ and $+0.5$ (that is, between $-50$ and $+50$ cents). Notice that this step does not
+care \emph{which} note was played. A C that is 15 cents sharp and a G that is 15 cents sharp both give
+$d = 0.15$. That is the key idea: if the whole recording has been shifted by the same amount, every
+note in it should give roughly the same $d$, no matter what chord or melody is playing.
+
+\subsection{Step 7: Averaging on a circle}
+
+The app now has thousands of deviations, one per peak, and needs to combine them into a single
+estimate. An ordinary average does not work, because the scale wraps around. Imagine the true offset is
+close to 50 cents. Then some peaks will measure $+49$ cents and others, from the very same tuning,
+will measure $-49$ cents, because a note 51 cents sharp is closer to the \emph{next} note up and so
+counts as 49 cents flat of that one. The ordinary average of $+49$ and $-49$ is 0, which is completely
+wrong.
+
+The solution is to treat each deviation as an angle on a circle, where one full turn corresponds to one
+semitone (100 cents). In this picture $+49$ and $-49$ cents sit right next to each other, near the
+point that represents $\pm 50$. Each deviation $d$ is turned into an arrow (a unit vector) pointing in
+the direction $\theta = 2\pi d$, and the app adds up all the arrows:
+\[
+  S = \sum_j w_j \cos(2\pi d_j), \qquad C = \sum_j w_j \sin(2\pi d_j).
+\]
+Here $w_j$ is a weight for each peak, equal to its strength divided by the strength of the strongest
+peak in its window. Louder, clearer notes therefore count for more than faint ones, and each window
+contributes on a similar scale whatever its overall volume.
+
+The direction of the summed arrow gives the average deviation, converted back to cents:
+\begin{equation}
+  \text{offset} = \frac{100}{2\pi}\,\operatorname{atan2}(C, S) \text{ cents}.
+  \label{eq:offset}
+\end{equation}
+This technique is called the \emph{circular mean}, and it is the standard way to average quantities
+that wrap around, such as compass directions or times of day.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[scale=1.9]
+  \draw[gray!50] (0,0) circle (1);
+  \draw[gray!40, -{Stealth}] (-1.25,0) -- (1.3,0);
+  \draw[gray!40, -{Stealth}] (0,-1.2) -- (0,1.25);
+  \node[font=\footnotesize, right] at (1.0,0.09) {0\,¢};
+  \node[font=\footnotesize, left] at (-1.0,0.09) {$\pm$50\,¢};
+  \node[font=\footnotesize, above] at (0,1.0) {+25\,¢};
+  \node[font=\footnotesize, below] at (0,-1.0) {$-$25\,¢};
+  % deviations near +/-50: +44, +48, -47, -45, +46 cents
+  \foreach \c in {44,48,46,-47,-45} {
+    \draw[accent!70, -{Stealth[length=1.6mm]}, thick] (0,0) -- ({cos(3.6*\c)},{sin(3.6*\c)});
+  }
+  % mean around +49.2 cents -> angle 177 deg, length ~0.92
+  \draw[bad, -{Stealth[length=2.2mm]}, line width=1.6pt] (0,0) -- ({0.92*cos(177)},{0.92*sin(177)});
+  \node[bad, font=\footnotesize, align=center] at (-0.55,-0.62) {circular mean\\$\approx +49$\,¢};
+  \node[font=\footnotesize, align=left, anchor=west] at (1.4,0.55) {Peaks measured at\\$+44, +46, +48,$\\$-47, -45$ cents.};
+  \node[font=\footnotesize, align=left, anchor=west] at (1.4,-0.35) {Ordinary average: $+9.2$\,¢\\(wrong).};
+\end{tikzpicture}
+\caption{Deviations are arrows on a circle where one full turn is one semitone. Measurements of
+$+48$ and $-47$ cents point in almost the same direction, so their circular mean correctly lands near
+$\pm 50$ cents, while an ordinary average gives a meaningless result.}
+\label{fig:circle}
+\end{figure}
+
+\subsection{Step 8: Confidence}
+
+The \emph{length} of the summed arrow, divided by the total weight,
+\begin{equation}
+  R = \frac{\sqrt{S^2 + C^2}}{\sum_j w_j},
+  \label{eq:confidence}
+\end{equation}
+is a number between 0 and 1 that measures how consistent the measurements are. If every peak gave
+exactly the same deviation, all the arrows would point the same way and $R$ would be 1. If the
+deviations were scattered randomly, the arrows would cancel out and $R$ would be close to 0. The app
+reports $R > 0.4$ as high confidence, $0.2 < R \le 0.4$ as medium, and anything lower as low. Real
+recordings rarely reach the values seen with synthetic test tones, because singers slide between
+notes, guitarists bend strings, effects add vibrato and chorus, and the room adds noise and echo.
+
+The app also keeps a histogram of the deviations, divided into 50 bins of two cents each, and draws it
+under the reading, with a centre line marking 0 cents, so the distance of the hump from the line shows
+the offset. A tall, narrow hump means the recording has a clear, consistent tuning; a flat histogram
+means the estimate should be treated with caution. Confidence is also shown as three signal-style bars
+next to the offset: three green bars for high, two amber bars for medium and one red bar for low.
+
+\subsection{Step 9: Turning the offset into a reference pitch}
+
+Throughout the 30 seconds, the app shows a live estimate four times a second while a ring around the
+listen button fills up, so the user can watch it settle. The user does not have to wait for the full
+30 seconds: as soon as about half a second of music has been analysed, the first estimate appears and
+the \emph{Apply} button becomes active. When the time is up, or when the user taps \emph{Apply} or the
+listen button earlier, recording stops and the current offset is converted to a reference frequency,
+\[
+  A_\text{song} = 440 \cdot 2^{\text{offset}/1200},
+\]
+and rounded to a tenth of a hertz. For example, an offset of $+15.7$ cents gives
+$A_\text{song} = 444.0$~Hz. Tapping \emph{Apply} sends this value to the tuner and switches to the
+\emph{Tune} tab.
+
+\subsection{An important limitation: the semitone ambiguity}
+
+Because step 6 measures each peak only relative to the \emph{nearest} note, the calibration can only
+tell where the song sits \emph{within} a semitone. A song recorded in E-flat standard tuning (every
+string a full semitone lower) at exactly A440 produces deviations of zero, just like a song in E
+standard. Likewise, a song that is 60 cents flat looks identical to one that is 40 cents sharp in the
+next tuning down. The app cannot tell these cases apart from pitch alone. It always reports the offset
+between $-50$ and $+50$ cents and leaves the choice of tuning (E standard, E-flat standard, and so on)
+to the player, who can usually hear immediately whether the song is roughly a half step lower.
+
+\subsection{Why harmonics do not spoil the result}
+
+Every note contributes peaks at its harmonics as well as its fundamental, so it is fair to ask whether
+those extra peaks confuse the measurement. Harmonics 2, 4 and 8 are exact octaves of the fundamental
+and therefore land exactly on the note grid, giving the same deviation as the fundamental. They
+reinforce the estimate. Other harmonics do not land exactly on equal-tempered notes: the third harmonic
+is about 2 cents sharp of the nearest note, the fifth about 14 cents flat, and the seventh about 31
+cents flat. These pull the estimate slightly. In practice the effect is small, because higher
+harmonics are much weaker than the fundamental and its octaves, and because their deviations point in
+different directions and partly cancel. In testing with synthetic notes containing five harmonics, the
+bias was below one cent.
+
+%=======================================================================
+\section{Tuning, step by step}
+
+Once the reference pitch is set, the user switches to the tuner. This phase answers a narrower
+question: what is the exact pitch of the single string being played right now?
+
+\subsection{Step 1: Computing the targets}
+
+For the chosen tuning, the app computes the target frequency of each string with
+equation~\eqref{eq:midi-to-freq}, using the calibrated reference instead of 440~Hz. For a song at
+444~Hz in E standard, the low E target becomes $444 \cdot 2^{(40-69)/12} \approx 83.16$~Hz instead
+of 82.41~Hz, and every other string moves by the same $+15.7$ cents. The app supports eight tunings:
+E standard, E-flat standard, D standard, Drop~D, Drop~C\#, Drop~C, Open~G and DADGAD. Each is simply a
+different list of six note numbers fed through the same formula.
+
+\subsection{Step 2: Capturing a short window}
+
+The tuner uses the same microphone stream as calibration, but analyses only the most recent 4096
+samples (about 85~ms) every 43~ms. A shorter window makes the tuner respond faster when the player
+turns a tuning peg, while still holding several cycles of the lowest string. Windows quieter than an
+RMS of 0.0012 are ignored, so the display does not jump around when nothing is being played. This
+threshold is deliberately low. The raw microphone signal used by the app has no automatic gain, so a
+guitar played at arm's length from the phone produces a fairly quiet signal, and a higher threshold
+would make the tuner ignore it. Noise that does get past the threshold is rejected later by YIN's own
+test, because random noise has no clear repeating period.
+
+\subsection{Step 3: Why not just use the spectrum?}
+
+It might seem natural to reuse the FFT and take the strongest peak. That works poorly for a single
+guitar string, for two reasons. First, the fundamental of a low string is often weaker than its second
+or third harmonic, especially through a phone microphone, which picks up low frequencies badly. The
+strongest peak would then be an octave or a twelfth too high. Second, precise frequency measurement
+from the FFT needs long windows, which makes the tuner sluggish. The app therefore uses a different
+method for tuning.
+
+\subsection{Step 4: Measuring the period with YIN}
+
+A plucked string produces a waveform that repeats itself. The time it takes to repeat is the
+\emph{period} $\tau$, and the frequency is simply $f = f_s / \tau$ when $\tau$ is measured in samples.
+YIN, an algorithm published by de Cheveign\'e and Kawahara in 2002, finds this period directly in the
+waveform. Because it looks for repetition of the \emph{whole} waveform, it naturally finds the
+fundamental period even when the fundamental itself is quiet.
+
+YIN works in four stages.
+
+\paragraph{Difference function.} For each candidate delay $\tau$, YIN compares the signal with a copy
+of itself shifted by $\tau$ samples and adds up the squared differences:
+\[
+  d(\tau) = \sum_{i=1}^{W} \big(x_i - x_{i+\tau}\big)^2.
+\]
+If $\tau$ equals the true period, the shifted copy lines up with the original and $d(\tau)$ is close
+to zero. The app tests every delay from 40 to 800 samples, which at 48~kHz covers frequencies from
+1200~Hz down to 60~Hz, comfortably including every guitar string even in low tunings.
+
+\paragraph{Normalisation.} The raw difference is also small for very short delays, simply because
+neighbouring samples are similar. To remove this bias, YIN divides each value by the average of all the
+values before it, giving the \emph{cumulative mean normalised difference}:
+\[
+  d'(\tau) = \frac{d(\tau)}{\frac{1}{\tau}\sum_{j=1}^{\tau} d(j)}, \qquad d'(0) = 1.
+\]
+This curve starts at 1 and dips towards 0 at the period and at its multiples.
+
+\paragraph{Absolute threshold.} YIN picks the \emph{first} delay at which $d'$ falls below a threshold,
+which the app sets to 0.12, and then follows the curve downhill to the bottom of that dip. Choosing the
+first good dip, rather than the deepest one anywhere, is what prevents the algorithm from reporting
+double the true period (an octave too low). If no value falls below the threshold, the window does not
+contain a clear pitch and is discarded.
+
+\paragraph{Parabolic interpolation.} The true period rarely falls exactly on a whole number of samples.
+As in calibration, the app fits a parabola through the dip and its two neighbours and takes the
+parabola's lowest point as the refined period. This brings the precision from about 3 cents (at the
+low E string, one sample of delay is roughly that much) to a small fraction of a cent.
+
+\subsection{Step 5: Smoothing}
+
+A single pitch reading can occasionally be wrong, for example at the instant the string is plucked,
+when the waveform is still chaotic. The app keeps the last five readings and displays their
+\emph{median}, the middle value after sorting. A median ignores one or two wild readings completely,
+unlike an average, which would be pulled towards them. Five readings span about 0.2 seconds, so the
+display still reacts quickly.
+
+\subsection{Step 6: Choosing the string and computing the error}
+
+In automatic mode, the app compares the measured frequency with all six calibrated targets using
+equation~\eqref{eq:cents} and picks the string with the smallest error in cents. If the user has tapped
+one of the pegs on the drawn headstock, the tuner is locked to that string instead, which is useful when a string is so far
+out of tune that it is closer to a neighbouring string's target.
+
+The Tune tab shows the result in three ways at once:
+\begin{itemize}[leftmargin=*]
+  \item a semicircular dial, whose pointer swings left (flat) or right (sharp) across $-50$ to $+50$
+  cents, with the note name and the error in cents in the middle;
+  \item a colour code: \textcolor{good}{green} within 3 cents, \textcolor{warn}{amber} within 10 cents
+  and \textcolor{bad}{red} beyond that. The pointer, the note name and the background of the whole
+  screen all take this colour, so the state can be read from across the room;
+  \item a drawn guitar headstock with one peg per string. The peg and string being played light up in
+  the same colour, and a peg keeps a green ring once its string has been brought in tune, so the player
+  can see at a glance which strings are done.
+\end{itemize}
+When no clear pitch has been heard for 1.5 seconds, the display returns to its neutral grey state. In
+that state the note name is replaced by a microphone symbol whose brightness follows the input level,
+so the player can see that the tuner is listening. The tuner starts automatically whenever the Tune tab
+is open; no button needs to be pressed.
+
+\subsection{Reference tones}
+
+When a peg is tapped, the app also plays a short tone at that string's calibrated
+frequency, so the player can tune by ear. The tone is synthesised directly: four sine waves at the
+target frequency and its second, third and fourth harmonics, with strengths 1, 0.5, 0.3 and 0.15. A 10
+millisecond fade-in avoids a click, and the sound decays exponentially over 2.5 seconds like a plucked
+string. The harmonics matter because phone speakers reproduce 82~Hz very poorly; without them the low
+E reference would be almost inaudible.
+
+\subsection{A worked example}
+
+Suppose calibration finds that a song sits $+15.7$ cents above A440, so A4 is set to 444.0~Hz. The
+player's guitar is currently tuned to A440. They play the open low E string.
+
+\begin{enumerate}[leftmargin=*]
+  \item YIN finds a period of about 582.5 samples at 48~kHz, so the string's frequency is
+  $48000 / 582.5 \approx 82.41$~Hz.
+  \item The nearest calibrated target is the low E at 83.16~Hz.
+  \item The error is $1200 \log_2(82.41 / 83.16) \approx -15.7$ cents.
+  \item The pointer sits to the left of centre, the dial shows ``$-16$¢'', and the screen and the low E
+  peg turn red.
+  \item The player tightens the string until the pointer, the peg and the whole screen turn green. The string now vibrates at about
+  83.16~Hz, in tune with the record.
+\end{enumerate}
+
+%=======================================================================
+\section{Accuracy}
+
+Both algorithms were tested on a desktop computer using exactly the same Java code that runs on the
+phone, fed with synthetic signals whose true pitch is known.
+
+\paragraph{Tuner (YIN).} Test tones containing a fundamental plus strong second and third harmonics,
+with a little added noise, were generated at the six open-string frequencies and at an off-target
+frequency. Every reading was within 0.02 cents of the true value.
+
+\paragraph{Calibration.} Twenty seconds of random three-note chords were generated for several
+reference pitches. To make the test realistic, each note was given five harmonics, a 5~Hz vibrato, a
+random detuning with a standard deviation of 6 cents, and background noise. Table~\ref{tab:cal} shows
+the results. Every estimate was within about one cent of the truth, including offsets close to the
+$\pm 50$ cent wrap-around point, which is exactly where an ordinary average would fail.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{rrrr}
+\toprule
+True A4 (Hz) & True offset (¢) & Estimated offset (¢) & Confidence $R$ \\
+\midrule
+440.0 & $0.0$   & $-0.7$  & 0.82 \\
+432.0 & $-31.8$ & $-31.9$ & 0.81 \\
+444.0 & $+15.7$ & $+15.9$ & 0.81 \\
+446.5 & $+25.4$ & $+24.3$ & 0.80 \\
+452.0 & $+46.6$ & $+46.0$ & 0.82 \\
+428.0 & $-47.9$ & $-47.9$ & 0.81 \\
+\bottomrule
+\end{tabular}
+\caption{Calibration accuracy on synthetic chords with vibrato, random detuning and noise.}
+\label{tab:cal}
+\end{table}
+
+Real recordings played through a speaker and picked up by a phone microphone will be less precise
+than this. Drums, distorted guitars, reverb, room echo and background noise all add peaks that are
+unrelated to the tuning. These mostly reduce the confidence value rather than shift the estimate,
+because unrelated peaks point in random directions on the circle and largely cancel out. For best
+results, the song should be played reasonably loudly in a quiet room, ideally during a section with
+sustained notes rather than heavy drums.
+
+%=======================================================================
+\section{Implementation details}
+
+This section describes how the process above is built into the app.
+
+\subsection{Structure of the code}
+
+The app is written in Java against the standard Android SDK, with no third-party libraries. It
+consists of nine source files:
+
+\begin{description}[leftmargin=*, font=\ttfamily\small]
+  \item[Dsp.java] All signal processing: the FFT, YIN, the RMS calculation and the
+  \texttt{OffsetEstimator} class that implements calibration steps 3 to 8. It deliberately uses no
+  Android classes, so it can be compiled and tested on an ordinary desktop Java installation.
+  \item[MicEngine.java] Opens the microphone with Android's \texttt{AudioRecord} class, reads audio
+  on a background thread and maintains the sliding window.
+  \item[MainActivity.java] Builds the two tabs, switches between calibration and tuning, chooses the
+  string, smooths the readings and sets the screen colour.
+  \item[DialView.java] Draws the semicircular gauge, pointer, note name and cents readout.
+  \item[HeadstockView.java] Draws the headstock and its six pegs and turns taps into string locks.
+  \item[SongViews.java] The listen ring, the confidence bars and the deviation histogram.
+  \item[Icons.java] Small line icons (microphone, tuning fork, note, tick).
+  \item[TonePlayer.java] Synthesises and plays the reference tones with \texttt{AudioTrack}.
+  \item[Theme.java] Colour constants.
+\end{description}
+
+\subsection{Threads}
+
+Reading the microphone blocks until enough audio has arrived, so it cannot run on the main thread,
+which must stay free to draw the screen and respond to taps. \texttt{MicEngine} therefore runs its own
+thread. Each time 2048 new samples arrive, it shifts the window and calls back into
+\texttt{MainActivity} on that same thread, where the YIN or FFT analysis is done. Only the finished
+result (a frequency, or a progress update for calibration) is handed to the main thread for display.
+Calibration progress is posted four times per second to keep the interface smooth. The tuner runs only
+while the Tune tab is open, and the microphone is released when the user switches tabs or the app goes
+into the background. The screen is kept awake while the microphone is in use.
+
+\subsection{Parameters}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{llr}
+\toprule
+Stage & Parameter & Value \\
+\midrule
+Capture & Sample rate & 48\,000 Hz (fallback 44\,100) \\
+        & Sample format & 32-bit float, mono \\
+        & Audio source & \texttt{UNPROCESSED}, else \texttt{VOICE\_RECOGNITION} \\
+        & Hop between analyses & 2048 samples ($\approx$ 43 ms) \\
+\midrule
+Calibration & Analysis window & 8192 samples ($\approx$ 171 ms), Hann \\
+            & FFT size (zero padded) & 32\,768 \\
+            & Frequency range & 80--2000 Hz \\
+            & Peak threshold & 5\% of strongest ($-26$ dB) \\
+            & Silence threshold (RMS) & 0.001 \\
+            & Duration & up to 30 s (Apply after $\approx$ 0.5 s of music) \\
+            & Confidence bands & high $> 0.4$, medium $> 0.2$ \\
+\midrule
+Tuning & Analysis window & 4096 samples ($\approx$ 85 ms) \\
+       & Pitch range & 60--1200 Hz (delays 40--800 samples) \\
+       & YIN threshold & 0.12 \\
+       & Silence threshold (RMS) & 0.0012 \\
+       & Smoothing & median of last 5 readings \\
+       & ``In tune'' tolerance & $\pm 3$ cents \\
+\midrule
+Reference & A4 range & 415--466 Hz, step 0.1 Hz \\
+\bottomrule
+\end{tabular}
+\caption{Parameter values used in the app.}
+\end{table}
+
+\subsection{The FFT}
+
+The FFT is a standard iterative radix-2 Cooley--Tukey implementation. It first reorders the input
+into bit-reversed order, then combines pairs of values in $\log_2 N = 15$ passes, using twiddle
+factors (rotations by $e^{-2\pi i k / L}$) computed incrementally. A 32\,768-point transform takes
+around half a million multiply-add operations, which a modern phone completes in well under the 43~ms
+available between windows.
+
+\subsection{Cost of YIN}
+
+The difference function compares 3296 sample pairs for each of 800 candidate delays, about 2.6 million
+operations per window, or roughly 60 million per second at the hop rate used. That is well within the
+capacity of a phone processor. It could be accelerated with an FFT-based autocorrelation, but this was
+not necessary.
+
+\subsection{Storage}
+
+The current A4 value and tuning choice are stored in Android's \texttt{SharedPreferences}, so they
+survive restarting the app.
+
+\subsection{Building the APK}
+
+The app is built without Gradle, using the Android SDK's command-line tools directly:
+\begin{enumerate}[leftmargin=*]
+  \item \texttt{aapt2} compiles the adaptive launcher icon (a small tuner dial) and links it with the manifest into an initial
+  package, generating the \texttt{R} resource class;
+  \item \texttt{javac} compiles the Java sources against the Android 16 (API 36) platform library;
+  \item \texttt{d8} converts the Java bytecode into Android's DEX format;
+  \item the DEX file is added to the package, which is aligned with \texttt{zipalign} and signed with
+  \texttt{apksigner}.
+\end{enumerate}
+The result is an APK of about 33~KB that runs on Android 8.0 and later. It needs only the microphone
+permission and works without root access.
+
+%=======================================================================
+\section{The web version}
+
+Retune also has a desktop version that runs in a web browser. Its tuner is the same: the browser's Web
+Audio API delivers microphone samples, the same YIN algorithm and smoothing run in JavaScript, and the
+page shows the same dial, headstock and colour states. The difference is calibration. Instead of
+listening through a microphone, the user pastes a YouTube link into the Song tab. A small Python server
+running on the same computer downloads only the audio with \texttt{yt-dlp}, converts it to a mono
+22\,050~Hz WAV file with \texttt{ffmpeg}, and analyses up to four minutes of it with the
+\texttt{librosa} audio library.
+
+The analysis follows the same idea as the phone app, with two refinements made possible by having the
+whole recording at once. First, it separates the \emph{harmonic} part of the sound (sustained notes)
+from the \emph{percussive} part (drums and other short hits) and analyses only the harmonic part, which
+removes most of the peaks that carry no tuning information. Second, it keeps only the stronger half of
+all detected peaks. The deviations are then combined with the same weighted circular mean, giving the
+same offset, A4 value, confidence and histogram. Because the audio comes straight from the recording
+rather than through a speaker and a microphone, room noise and echo play no part. Results are cached
+by video, so analysing the same link again is instant.
+
+%=======================================================================
+\section{Summary}
+
+Retune solves the problem of songs that are tuned slightly away from A440 by measuring that offset
+directly from the music. During calibration, it repeatedly takes short overlapping windows of sound,
+finds the precise frequency of every strong spectral peak, measures how far each one sits from the
+nearest A440 note, and combines thousands of these measurements with a circular mean that handles the
+wrap-around at half a semitone. The direction of the averaged arrow gives the offset, and its length
+gives the confidence. During tuning, it measures the period of the single string being played with the
+YIN algorithm, smooths the readings with a median, and compares the result with string targets computed
+from the calibrated reference pitch. The guitar ends up in ordinary standard tuning, shifted as a whole
+to match the recording.
+
+\end{document}
